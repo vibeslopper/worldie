@@ -4,13 +4,13 @@ Read this before working on the project. It describes the current code and its c
 
 ## 1. Overview
 
-Worldie is a static, single-page quiz. Current quizzes identify a country or territory from its flag, name a country's capital from a flag, or name a capital from a country-name prompt; additional question types may be added later. The README's deployment instructions target GitHub Pages, serving the repository root from the `main` branch.
+Worldie is a static, single-page quiz. Current quizzes identify a country or territory from its flag, identify a country from its capital, or name a country's capital from a flag or country-name prompt; additional question types may be added later. The README's deployment instructions target GitHub Pages, serving the repository root from the `main` branch.
 
 ## 2. Design goals
 
 - Keep play quick-fire and keyboard-first: Enter submits or continues, and Escape skips.
 - Keep implementation simple and readable to a beginner-to-intermediate web developer.
-- Stay light on older devices and slow connections: no runtime framework, web fonts, or icon library; during play load only the current flag and the preloaded next flag, and lazy-load answer-list flags near the viewport.
+- Stay light on older devices and slow connections: no runtime framework, web fonts, or icon library; during flag-prompt play load only the current flag and the preloaded next flag, load no flags for text prompts, and lazy-load answer-list flags near the viewport.
 
 ## 3. Hard constraints
 
@@ -37,7 +37,7 @@ Worldie is a static, single-page quiz. Current quizzes identify a country or ter
 | `tailwind.config.js` | Tailwind content paths (`index.html`, `app.js`) and media-based dark mode. |
 | `output.css` | Generated production stylesheet linked by `index.html`. |
 | `tailwindcss` | Local standalone Tailwind CLI executable; ignored by `.gitignore` and not a runtime dependency. |
-| `check-data.js` | Node.js validation for `data.js` categories, continents, and 4x3 SVGs. |
+| `check-data.js` | Node.js validation for `data.js` categories, continents, capital aliases, duplicate main capitals, and 4x3 SVGs. |
 | `.gitignore` | Excludes the local `tailwindcss` executable. |
 | `.nojekyll` | Empty marker that prevents GitHub Pages from running Jekyll. |
 | `.opencode/opencode.json` | Registers the Ponytail plugin and loads `PROJECT.md` as OpenCode instructions. |
@@ -68,19 +68,19 @@ To run locally, open `index.html` directly in a browser or use any static web se
 - Example: `{ code: "af", name: "Afghanistan", continent: "Asia", aliases: [], category: "countries", capital: "Kabul" }`.
 - Current categories are `countries` (197 entries) and `territories` (41); `check-data.js` enforces 197 country entries and valid continents. The default category is `countries`. The only current `Other` entry is a territory; territory entries have no capital in `data.js`.
 - Defaults are `place` from `flag`, `submit` answer mode, `countries`, all six real continents, and `Other` checked; Countries-only still selects 197 flags.
-- `guessType` is `place` or `capital`; `promptType` is `flag` or `country`. `place` quizzes use a flag prompt and the selected place categories. Capital quizzes use country entries with a capital, and can prompt with either the flag or the country name. The country-name prompt is disabled for place quizzes.
+- `guessType` is `place` or `capital`; `promptType` is `flag`, `country`, or `capital`. Place-from-flag quizzes use the selected place categories; place-from-capital quizzes ask for the country and use only countries with a capital. Countries with the same normalised main capital share one question, which requires every matching country name before advancing. Capital-answer quizzes use the same country-with-capital eligibility and prompt from either a flag or country name. Place-type controls are disabled for all but place-from-flag quizzes; country-name prompts are disabled for place quizzes, and capital prompts are disabled for capital-answer quizzes.
 - The six real continent filters and pseudo-continent `Other` select entries by exact `continent` value; every `data.js` entry has exactly one valid value. `Other` is disabled when the currently selected place types contain no `Other` entries, but its checked state is retained. A disabled `Other` checkbox neither adds flags nor satisfies the requirement to select a continent. The hint explains why it is disabled.
-- The start button is disabled when there is no selected enabled continent, no selected place type for a place quiz, or no eligible questions.
-- The “View answers” screen uses the same eligible entries as Start, sorts them by place name, and builds a two-column question-and-answer table only while open. It clears the table on return and does not start or persist a game. Place rows show the flag and answer; capital rows show the country/flag prompt beside the capital, with no flag for country-name prompts.
-- Starting a round maps selected entries to codes and shuffles them with the existing Fisher–Yates shuffle. Progress and totals are based on that round's queue. For flag prompts during play, only the current flag and one next flag are loaded; the answers view additionally lazy-loads flags near the viewport. Flag images have a 1px border directly on the `<img>`.
+- The start button is disabled when there is no selected enabled continent, no selected place type for a place-from-flag quiz, or no eligible questions.
+- The “View answers” screen uses the same eligible questions as Start and builds a two-column question-and-answer table only while open. It clears the table on return and does not start or persist a game. Place-from-flag rows show the flag and answer; capital-answer rows show the country/flag prompt beside the capital (no flag for country-name prompts); place-from-capital rows show each capital once beside all matching country names, with no flags, sorted by capital using `localeCompare`. All rows show main answers only.
+- Starting a round maps selected questions to codes and shuffles them with the existing Fisher–Yates shuffle. In place-from-capital quizzes, each code represents one normalised main capital; progress and totals count those grouped questions. For flag prompts during play, only the current flag and one next flag are loaded; text prompts load no flags. The answers view additionally lazy-loads flags near the viewport. Flag images have a 1px border directly on the `<img>`.
 
 ### Answers, skips, scoring, and replay
 
 - `normalise()` trims and lowercases text, decomposes and removes diacritics, converts `&` to `and`, removes punctuation, collapses whitespace, and removes a leading `the `. Place answers match the normalised `name` or any `aliases`; capital answers match `capital` or any `capitalAliases`. Alias-only correct answers show a transient inline notice with the accepted alias and main answer. It remains while the following question is active and clears when that question is answered correctly or skipped, or when the player quits or starts a new game. If an alias answer ends the round, the notice remains on the end screen until an end-screen action; it is not persisted or scored separately.
-- `submit` is the default answer mode: the form/Enter submits, a wrong answer shows “Incorrect, try again”, and clears the current first-try flag. `auto` checks on input and advances on a match; non-matches are silent and do not clear that flag, so there is no “incorrect” feedback while typing.
+- `submit` is the default answer mode: the form/Enter submits, a wrong answer shows “Incorrect, try again”, and clears the current first-try flag. `auto` checks on input; for shared-capital questions it accepts each country in turn and advances only when all are named. Non-matches are silent and do not clear the first-try flag, so there is no “incorrect” feedback while typing.
 - Run time uses timestamps while the player is guessing; it pauses after a skip reveal, on menus, and in hidden tabs, and accumulates across replay-skipped rounds. “Play again”, a new game, and quitting reset the run. End screens always show “Time so far” when skips remain or “Completion time” when the run is complete. “Show timer” only controls the in-game display.
-- Skip button or Escape records the current code in `skipped`, reveals the answer, and does not re-queue the question. Continue button or Enter advances after a reveal. Wrong answers are not counted as skips.
-- `correctFirstTry`, `skipped`, and the total are per round. The end screen lists that round's skipped entries. “Replay skipped” starts a freshly shuffled queue made only from that round's skipped codes, using the same game-start path; its score and skip list reset. Further rounds can replay their own skips. “Play again” starts from the unchanged selection, not the replay subset.
+- Skip button or Escape records the current question code in `skipped`, reveals the answer, and does not re-queue the question. A skipped shared-capital question reveals all matching countries, including any already named. Continue button or Enter advances after a reveal. Wrong answers are not counted as skips.
+- `correctFirstTry`, `skipped`, and the total are per round; a shared-capital question earns one first-try point only if every matching country is named without a wrong answer. The end screen lists that round's skipped entries. “Replay skipped” starts a freshly shuffled queue made only from that round's skipped question codes, using the same game-start path; its score and skip list reset. Further rounds can replay their own skips. “Play again” starts from the unchanged selection, not the replay subset.
 - An active replay stores `replaying: true` so its indicator can return after refresh. Missing `replaying` in an older saved game means false. The end screen itself is not persisted; refreshing after a round returns to the start screen.
 
 ### localStorage
@@ -89,9 +89,9 @@ All storage access and JSON parsing is guarded by `try/catch`. Invalid values ar
 
 | Key | Stored value and validation |
 | --- | --- |
-| `worldie-state-v1` | JSON `{ continentSelectionVersion, selectedContinents, game }`. Continents must be a non-empty, unique list of known values. Version `2` marks the current selection format; an older saved selection without it gains checked `Other`, while a current unchecked `Other` stays unchecked. `game` is `null` outside play; an active game stores `guessType`, `promptType`, `queue`, `index`, `correctFirstTry`, `skipped`, `firstTry`, `revealed`, `replaying`, and optional `elapsedMs`. Missing, non-finite, or negative `elapsedMs` restores as `0`; time while the page is closed is not counted. The game validator checks mode, queue eligibility and uniqueness, index, score, skip positions, and booleans. Replay queues may be a non-empty eligible subset; ordinary queues must contain the full eligible set. |
+| `worldie-state-v1` | JSON `{ continentSelectionVersion, selectedContinents, game }`. Continents must be a non-empty, unique list of known values. Version `2` marks the current selection format; an older saved selection without it gains checked `Other`, while a current unchecked `Other` stays unchecked. `game` is `null` outside play; an active game stores `guessType`, `promptType`, `queue`, `index`, `acceptedAnswers`, `correctFirstTry`, `skipped`, optional `legacyCapitalQueue`, `firstTry`, `revealed`, `replaying`, and optional `elapsedMs`. In place-from-capital games, `queue` contains one representative code per normalised main capital and `acceptedAnswers` contains the unique country codes already named for the current question. Old saved games without `acceptedAnswers` are validated and migrated from per-country queues; their old first-try score cannot be mapped exactly, so it is capped at the number of completed grouped questions. `legacyCapitalQueue` marks migrated games and allows their older skipped questions to remain queued until reached. Old games missing mode fields still default to place-from-flag. Missing, non-finite, or negative `elapsedMs` restores as `0`; time while the page is closed is not counted. The game validator checks mode, queue eligibility and uniqueness, partial answers, index, score, skip positions, and booleans. Replay queues may be a non-empty eligible subset; ordinary queues must contain the full eligible set. |
 | `worldie-categories-v1` | JSON list of unique known categories; must be non-empty. |
-| `worldie-game-mode-v1` | JSON `{ guessType, promptType }`, validated against the supported combinations. Legacy strings `flag-country`, `flag-capital`, and `country-capital` are also accepted. |
+| `worldie-game-mode-v1` | JSON `{ guessType, promptType }`, validated against `place` with `flag` or `capital`, and `capital` with `flag` or `country`. Legacy strings `flag-country`, `flag-capital`, and `country-capital` are also accepted; unsupported combinations are ignored. |
 | `worldie-answer-mode-v1` | String `submit` or `auto`; other values are ignored. |
 | `worldie-timer-v1` | String `true` or `false`; missing or invalid values default to `true`. Controls only the in-game timer display. |
 
@@ -110,13 +110,17 @@ The category, game-mode, answer-mode, and timer-display settings have separate k
 - Version saved continent selections so older selections gain checked `Other` once while a current unchecked choice remains unchecked.
 - In auto-accept mode, do not show “incorrect”: by design, to keep play fast.
 - Keep the inline alias notice until the following question is answered or skipped; show it on the end screen for a final alias answer without pausing play or persisting it.
+- Use `guessType: "place"` with `promptType: "capital"` for country-from-capital quizzes so they reuse existing country-name and alias matching.
+- Group countries with the same normalised main capital into one place-from-capital question and require each country once; save partial answers in the existing game record so refreshes can resume without a new storage key.
+- Migrate active pre-grouping capital games by grouping their queue and capping the old first-try score at the completed grouped-question total.
 - Reserve a compact, fixed-height feedback area above the game actions so accepted, incorrect, and skipped-answer messages do not move the controls; keep Skip/Continue on the left and Quit game on the right.
 - Measure time spent guessing with timestamps, pause through skip reveals, carry it across replay-skipped rounds, and store no past-run history.
 - Persist the replay marker with an active game: the replay indicator must survive a refresh.
 
 ## 8. Known limitations and ideas
 
-- The app currently supports only place-from-flag and capital-from-flag/country-name question combinations; adding another type will require updating selection, rendering, answer matching, and saved-game validation.
+- Capital names can reveal their country (for example, Mexico City, Guatemala City, Panama City, Kuwait City, Luxembourg, Singapore, Monaco, and Djibouti); this mode does not special-case them.
+- The app supports place-from-flag, place-from-capital, and capital-from-flag/country-name question combinations; adding another type will require updating selection, rendering, answer matching, and saved-game validation.
 - `data/country_flags.json` and each SVG folder contain 271 entries, while the live `data.js` quiz list contains 238. The JSON is not loaded or checked against `data.js` (it labels South Georgia as Antarctica while the app uses `Other`); its intended relationship to the hand-written list is undocumented (rationale unknown).
 - Questions are distinct by `code`; the app does not detect or deduplicate identical flag artwork.
 - `check-data.js` is the available data validator. There is no project package manifest, automated browser test suite, or CI configuration in the repository root.

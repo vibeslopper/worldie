@@ -13,13 +13,14 @@ const CONTINENTS = [
 const CONTINENT_SELECTION_VERSION = 2;
 const FLAG_TYPES = ["countries", "territories"];
 const GUESS_TYPES = ["place", "capital"];
-const PROMPT_TYPES = ["flag", "country"];
+const PROMPT_TYPES = ["flag", "country", "capital"];
 const STORAGE_KEY = "worldie-state-v1";
 const ANSWER_MODE_KEY = "worldie-answer-mode-v1";
 const CATEGORY_KEY = "worldie-categories-v1";
 const GAME_MODE_KEY = "worldie-game-mode-v1";
 const TIMER_KEY = "worldie-timer-v1";
 let alsoAcceptedNotice = null;
+let capitalGroupAliasNotice = null;
 let showTimer = true;
 let elapsedMs = 0;
 let playStartedAt = null;
@@ -33,8 +34,10 @@ const state = {
     selectedCategories: ["countries"],
     queue: [],
     index: 0,
+    acceptedAnswers: [],
     correctFirstTry: 0,
     skipped: [],
+    legacyCapitalQueue: false,
     firstTry: true,
     revealed: false,
     replaying: false,
@@ -53,6 +56,7 @@ const elements = {
         document.querySelectorAll('input[name="prompt-type"]')
     ),
     countryPromptInput: $("country-prompt-input"),
+    capitalPromptInput: $("capital-prompt-input"),
     modeNote: $("mode-note"),
     answerModeInputs: Array.from(
         document.querySelectorAll('input[name="answer-mode"]')
@@ -122,6 +126,7 @@ function alsoAcceptedNoticeText() {
 
 function clearAlsoAcceptedNotice() {
     alsoAcceptedNotice = null;
+    capitalGroupAliasNotice = null;
     elements.alsoAcceptedNotice.textContent = "";
     elements.alsoAcceptedNotice.classList.add("hidden");
     elements.endAlsoAcceptedNotice.textContent = "";
@@ -200,7 +205,7 @@ function selectedFlags(guessType, promptType) {
         const selectedType =
             guess === "place" && prompt === "flag"
                 ? state.selectedCategories.indexOf(flag.category) !== -1
-                : guess === "capital" &&
+                : (guess === "capital" || prompt === "capital") &&
                   flag.category === "countries" &&
                   Boolean(flag.capital);
         return (
@@ -208,6 +213,35 @@ function selectedFlags(guessType, promptType) {
             state.selectedContinents.indexOf(flag.continent) !== -1
         );
     });
+}
+
+function isCountryFromCapital(guessType, promptType) {
+    return guessType === "place" && promptType === "capital";
+}
+
+function selectedQuestions(guessType, promptType) {
+    const guess = guessType || state.guessType;
+    const prompt = promptType || state.promptType;
+    const flags = selectedFlags(guess, prompt);
+    if (!isCountryFromCapital(guess, prompt)) return flags;
+    const capitals = new Set();
+    return flags.filter((flag) => {
+        const capital = normalise(flag.capital);
+        if (capitals.has(capital)) return false;
+        capitals.add(capital);
+        return true;
+    });
+}
+
+function countriesForQuestion(flag, guessType, promptType) {
+    const guess = guessType || state.guessType;
+    const prompt = promptType || state.promptType;
+    if (!flag) return [];
+    if (!isCountryFromCapital(guess, prompt)) return [flag];
+    const capital = normalise(flag.capital);
+    return selectedFlags(guess, prompt).filter(
+        (item) => normalise(item.capital) === capital
+    );
 }
 
 function shuffle(items) {
@@ -237,8 +271,10 @@ function saveState() {
                   promptType: state.promptType,
                   queue: state.queue,
                   index: state.index,
+                  acceptedAnswers: state.acceptedAnswers,
                   correctFirstTry: state.correctFirstTry,
                   skipped: state.skipped,
+                  legacyCapitalQueue: state.legacyCapitalQueue,
                   firstTry: state.firstTry,
                   revealed: state.revealed,
                   replaying: state.replaying,
@@ -313,9 +349,10 @@ function restoreGameMode() {
 function validGameMode(guessType, promptType) {
     return (
         GUESS_TYPES.indexOf(guessType) !== -1 &&
+        PROMPT_TYPES.indexOf(promptType) !== -1 &&
         (guessType === "place"
-            ? promptType === "flag"
-            : PROMPT_TYPES.indexOf(promptType) !== -1)
+            ? promptType === "flag" || promptType === "capital"
+            : promptType === "flag" || promptType === "country")
     );
 }
 
@@ -398,6 +435,15 @@ function validSelection(selection) {
     );
 }
 
+function isLegacyCapitalGame(game) {
+    const mode = savedGameMode(game);
+    return (
+        game.acceptedAnswers === undefined &&
+        mode &&
+        isCountryFromCapital(mode.guessType, mode.promptType)
+    );
+}
+
 function validGame(game) {
     if (
         !game ||
@@ -408,7 +454,17 @@ function validGame(game) {
         game.correctFirstTry < 0 ||
         typeof game.firstTry !== "boolean" ||
         typeof game.revealed !== "boolean" ||
-        (game.replaying !== undefined && typeof game.replaying !== "boolean")
+        (game.replaying !== undefined && typeof game.replaying !== "boolean") ||
+        (game.legacyCapitalQueue !== undefined &&
+            typeof game.legacyCapitalQueue !== "boolean")
+    )
+        return false;
+
+    const acceptedAnswers =
+        game.acceptedAnswers === undefined ? [] : game.acceptedAnswers;
+    if (
+        !Array.isArray(acceptedAnswers) ||
+        new Set(acceptedAnswers).size !== acceptedAnswers.length
     )
         return false;
 
@@ -416,10 +472,17 @@ function validGame(game) {
     const gameMode = savedGameMode(game);
     if (!gameMode || !validGameMode(gameMode.guessType, gameMode.promptType))
         return false;
+    if (
+        game.legacyCapitalQueue === true &&
+        !isCountryFromCapital(gameMode.guessType, gameMode.promptType)
+    )
+        return false;
+    const legacyCapitalGame = isLegacyCapitalGame(game);
     const eligible = new Set(
-        selectedFlags(gameMode.guessType, gameMode.promptType).map(
-            (flag) => flag.code
-        )
+        (legacyCapitalGame
+            ? selectedFlags(gameMode.guessType, gameMode.promptType)
+            : selectedQuestions(gameMode.guessType, gameMode.promptType)
+        ).map((flag) => flag.code)
     );
     const queue = new Set(game.queue);
     const skipped = new Set(game.skipped);
@@ -443,16 +506,133 @@ function validGame(game) {
             const position = game.queue.indexOf(code);
             return (
                 position < 0 ||
-                position > game.index ||
+                (position > game.index && game.legacyCapitalQueue !== true) ||
                 (position === game.index && !game.revealed)
             );
         })
     )
         return false;
+
+    if (!legacyCapitalGame) {
+        if (!isCountryFromCapital(gameMode.guessType, gameMode.promptType)) {
+            if (acceptedAnswers.length) return false;
+        } else {
+            const flag = countries.find(
+                (item) => item.code === game.queue[game.index]
+            );
+            const answerCodes = new Set(
+                countriesForQuestion(
+                    flag,
+                    gameMode.guessType,
+                    gameMode.promptType
+                ).map((item) => item.code)
+            );
+            if (
+                acceptedAnswers.length >= answerCodes.size ||
+                acceptedAnswers.some((code) => !answerCodes.has(code))
+            )
+                return false;
+        }
+    }
+
     return (
         game.revealed === skipped.has(game.queue[game.index]) &&
         game.correctFirstTry <= game.index - skippedBefore
     );
+}
+
+function migrateLegacyCapitalGame(game) {
+    const mode = savedGameMode(game);
+    const eligible = selectedFlags(mode.guessType, mode.promptType);
+    const questions = selectedQuestions(mode.guessType, mode.promptType);
+    const flagsByCode = new Map(eligible.map((flag) => [flag.code, flag]));
+    const groupsByCapital = new Map();
+    const groups = [];
+    const positions = new Map();
+
+    game.queue.forEach((code, index) => {
+        const flag = flagsByCode.get(code);
+        const capital = normalise(flag.capital);
+        let group = groupsByCapital.get(capital);
+        if (!group) {
+            group = {
+                flag: questions.find(
+                    (question) => normalise(question.capital) === capital
+                ),
+                codes: [],
+                skippedCodes: [],
+                completed: false,
+            };
+            groupsByCapital.set(capital, group);
+            groups.push(group);
+        }
+        group.codes.push(code);
+        positions.set(code, index);
+    });
+
+    const oldSkipped = new Set(game.skipped);
+    const currentCode = game.queue[game.index];
+    let currentGroup = null;
+    groups.forEach((group) => {
+        group.skippedCodes = group.codes.filter((code) =>
+            oldSkipped.has(code)
+        );
+        if (group.codes.indexOf(currentCode) !== -1) currentGroup = group;
+        const skippedBefore = group.skippedCodes.some(
+            (code) => positions.get(code) < game.index
+        );
+        const allAnswersQueued = countriesForQuestion(
+            group.flag,
+            mode.guessType,
+            mode.promptType
+        ).every((item) => group.codes.indexOf(item.code) !== -1);
+        const allProcessed = group.codes.every(
+            (code) => positions.get(code) < game.index
+        );
+        const currentSkipped =
+            game.revealed && group.codes.indexOf(currentCode) !== -1;
+        group.completed =
+            !currentSkipped &&
+            (skippedBefore || (allAnswersQueued && allProcessed));
+    });
+
+    const completed = groups.filter((group) => group.completed);
+    const pending = groups.filter((group) => !group.completed);
+    const ordered = completed.concat(pending);
+    const queue = ordered.map((group) => group.flag.code);
+    const index = completed.length;
+    const currentQuestion = ordered[index];
+    const acceptedAnswers = currentQuestion.codes.filter(
+        (code) => positions.get(code) < game.index && !oldSkipped.has(code)
+    );
+    const skipped = groups
+        .filter((group) => group.skippedCodes.length)
+        .map((group) => group.flag.code);
+    const skippedBefore = skipped.filter(
+        (code) => queue.indexOf(code) < index
+    ).length;
+
+    return {
+        guessType: mode.guessType,
+        promptType: mode.promptType,
+        queue: queue,
+        index: index,
+        acceptedAnswers: acceptedAnswers,
+        correctFirstTry: Math.min(
+            game.correctFirstTry,
+            index - skippedBefore
+        ),
+        skipped: skipped,
+        legacyCapitalQueue: true,
+        firstTry:
+            currentQuestion === currentGroup &&
+            acceptedAnswers.length === 0
+                ? game.firstTry
+                : false,
+        revealed: skipped.indexOf(queue[index]) !== -1,
+        replaying: game.replaying === true,
+        elapsedMs: game.elapsedMs,
+    };
 }
 
 function restoreState() {
@@ -465,26 +645,40 @@ function restoreState() {
     )
         state.selectedContinents.push("Other");
     if (!saved.game) return;
-    if (!validGame(saved.game)) {
+    const legacyCapitalGame = isLegacyCapitalGame(saved.game);
+    let game = saved.game;
+    if (!validGame(game)) {
         saveState();
         return;
     }
+    if (legacyCapitalGame) {
+        game = migrateLegacyCapitalGame(game);
+        if (!validGame(game)) {
+            saveState();
+            return;
+        }
+    }
     elapsedMs =
-        Number.isFinite(saved.game.elapsedMs) && saved.game.elapsedMs >= 0
-            ? saved.game.elapsedMs
+        Number.isFinite(game.elapsedMs) && game.elapsedMs >= 0
+            ? game.elapsedMs
             : 0;
     state.screen = "playing";
-    const gameMode = savedGameMode(saved.game);
+    const gameMode = savedGameMode(game);
     state.guessType = gameMode.guessType;
     state.promptType = gameMode.promptType;
     saveGameMode();
-    state.queue = saved.game.queue.slice();
-    state.index = saved.game.index;
-    state.correctFirstTry = saved.game.correctFirstTry;
-    state.skipped = saved.game.skipped.slice();
-    state.firstTry = saved.game.firstTry;
-    state.revealed = saved.game.revealed;
-    state.replaying = saved.game.replaying === true;
+    state.queue = game.queue.slice();
+    state.index = game.index;
+    state.acceptedAnswers = game.acceptedAnswers
+        ? game.acceptedAnswers.slice()
+        : [];
+    state.correctFirstTry = game.correctFirstTry;
+    state.skipped = game.skipped.slice();
+    state.legacyCapitalQueue = game.legacyCapitalQueue === true;
+    state.firstTry = game.firstTry;
+    state.revealed = game.revealed;
+    state.replaying = game.replaying === true;
+    if (legacyCapitalGame) saveState();
 }
 
 function updateStartScreen() {
@@ -499,6 +693,8 @@ function updateStartScreen() {
     });
     const placeFromFlag =
         state.guessType === "place" && state.promptType === "flag";
+    const countryFromCapital =
+        state.guessType === "place" && state.promptType === "capital";
     elements.categoryInputs.forEach((input) => {
         input.disabled = !placeFromFlag;
         input.checked = placeFromFlag
@@ -532,17 +728,27 @@ function updateStartScreen() {
         "opacity-50",
         state.guessType === "place"
     );
-    const placeQuiz = state.guessType === "place";
-    elements.modeNote.textContent = placeQuiz
+    elements.capitalPromptInput.disabled = state.guessType !== "place";
+    elements.capitalPromptInput.parentElement.classList.toggle(
+        "opacity-50",
+        state.guessType !== "place"
+    );
+    elements.modeNote.textContent = placeFromFlag
         ? "Place quizzes use flags; country-name prompts are for capitals."
+        : countryFromCapital
+        ? "Capitals with multiple country answers appear once; name every matching country."
         : "Capital quizzes use countries only; territories and dependencies are unavailable.";
-    const count = selectedFlags().length;
+    const count = selectedQuestions().length;
     elements.countryCount.textContent =
         count +
-        (placeQuiz
+        (placeFromFlag
             ? count === 1
                 ? " flag selected"
                 : " flags selected"
+            : countryFromCapital
+            ? count === 1
+                ? " question selected"
+                : " questions selected"
             : count === 1
             ? " country selected"
             : " countries selected");
@@ -560,21 +766,31 @@ function updateAnswerMode() {
     const autoAccept = state.answerMode === "auto";
     const placeQuiz = state.guessType === "place";
     const countryPrompt = state.promptType === "country";
+    const countryFromCapital =
+        placeQuiz && state.promptType === "capital";
     elements.answerModeInputs.forEach((input) => {
         input.checked = input.value === state.answerMode;
     });
     elements.answerLabel.textContent = placeQuiz
-        ? "Country or territory"
+        ? countryFromCapital
+            ? "Country"
+            : "Country or territory"
         : "Capital city";
     elements.playHeading.textContent = placeQuiz
-        ? "Identify the flag"
+        ? countryFromCapital
+            ? "Identify the country from its capital"
+            : "Identify the flag"
         : "Name the capital";
     elements.submitButton.classList.toggle("hidden", autoAccept);
     elements.answerHint.classList.toggle("hidden", !autoAccept);
     elements.answerHint.textContent = autoAccept
-        ? "Auto-accept: just type the answer. Esc to skip."
+        ? countryFromCapital
+            ? "Auto-accept: type each country in turn. Esc to skip."
+            : "Auto-accept: just type the answer. Esc to skip."
         : "";
-    const prompt = placeQuiz
+    const prompt = countryFromCapital
+        ? "Which country has this capital? For shared capitals, name every country."
+        : placeQuiz
         ? "Name the country or territory from the flag."
         : countryPrompt
         ? "Name the capital of the country shown."
@@ -582,7 +798,11 @@ function updateAnswerMode() {
     elements.gameHint.textContent =
         prompt +
         (autoAccept
-            ? " Just type the answer or Esc to skip."
+            ? countryFromCapital
+                ? " Type each country or Esc to skip."
+                : " Just type the answer or Esc to skip."
+            : countryFromCapital
+            ? " Press Enter after each country or Esc to skip."
             : " Press Enter to answer or Esc to skip.");
 }
 
@@ -590,6 +810,32 @@ function preloadNextFlag() {
     state.preload = state.index + 1 < state.queue.length ? new Image() : null;
     if (state.preload)
         state.preload.src = flagPath(state.queue[state.index + 1]);
+}
+
+function capitalQuestionStatus(flag) {
+    const candidates = countriesForQuestion(flag);
+    if (candidates.length < 2) return "";
+    const accepted = candidates.filter(
+        (item) => state.acceptedAnswers.indexOf(item.code) !== -1
+    );
+    if (!accepted.length)
+        return (
+            "This capital has " +
+            candidates.length +
+            " country answers. Name them all."
+        );
+    const remaining = candidates.length - accepted.length;
+    return (
+        accepted.map((item) => item.name).join(", ") +
+        " accepted (" +
+        accepted.length +
+        " of " +
+        candidates.length +
+        "). Name " +
+        (remaining === 1
+            ? "the other country."
+            : "the remaining " + remaining + " countries.")
+    );
 }
 
 function renderPlaying() {
@@ -601,11 +847,15 @@ function renderPlaying() {
     elements.alsoAcceptedNotice.classList.toggle("hidden", !acceptedNotice);
     elements.progress.textContent =
         state.index + 1 + " / " + state.queue.length;
-    const countryPrompt = state.promptType === "country";
-    elements.flagImage.classList.toggle("hidden", countryPrompt);
-    elements.countryPrompt.classList.toggle("hidden", !countryPrompt);
-    elements.countryPrompt.textContent = countryPrompt ? flag.name : "";
-    if (countryPrompt) {
+    const textPrompt = state.promptType !== "flag";
+    elements.flagImage.classList.toggle("hidden", textPrompt);
+    elements.countryPrompt.classList.toggle("hidden", !textPrompt);
+    elements.countryPrompt.textContent = textPrompt
+        ? state.promptType === "capital"
+            ? flag.capital
+            : flag.name
+        : "";
+    if (textPrompt) {
         elements.flagImage.removeAttribute("src");
         state.preload = null;
     } else {
@@ -621,11 +871,35 @@ function renderPlaying() {
         "text-rose-700",
         "dark:text-rose-300"
     );
-    const answerMessage = state.revealed
-        ? state.guessType === "place"
-            ? "Skipped. The answer was " + flag.name + "."
-            : "Skipped. The capital was " + flag.capital + "."
-        : "";
+    let answerMessage = "";
+    if (state.revealed && isCountryFromCapital(state.guessType, state.promptType)) {
+        const candidates = countriesForQuestion(flag);
+        const accepted = candidates.filter(
+            (item) => state.acceptedAnswers.indexOf(item.code) !== -1
+        );
+        const remaining = candidates.filter(
+            (item) => state.acceptedAnswers.indexOf(item.code) === -1
+        );
+        answerMessage =
+            candidates.length > 1
+                ? accepted.length
+                    ? "Skipped. " +
+                      accepted.map((item) => item.name).join(", ") +
+                      " accepted; also needed: " +
+                      remaining.map((item) => item.name).join(", ") +
+                      "."
+                    : "Skipped. Answers: " +
+                      candidates.map((item) => item.name).join(", ") +
+                      "."
+                : "Skipped. The country was " + flag.name + ".";
+    } else if (state.revealed) {
+        answerMessage =
+            state.guessType === "place"
+                ? "Skipped. The answer was " + flag.name + "."
+                : "Skipped. The capital was " + flag.capital + ".";
+    } else if (isCountryFromCapital(state.guessType, state.promptType)) {
+        answerMessage = capitalQuestionStatus(flag);
+    }
     elements.answerMessage.textContent = answerMessage;
     elements.answerMessage.classList.toggle("hidden", !answerMessage);
     (state.revealed ? elements.continueButton : elements.guessInput).focus();
@@ -633,6 +907,8 @@ function renderPlaying() {
 
 function renderEndScreen() {
     const placeQuiz = state.guessType === "place";
+    const countryFromCapital =
+        placeQuiz && state.promptType === "capital";
     const flagQuiz = placeQuiz && state.promptType === "flag";
     elements.endAlsoAcceptedNotice.textContent = alsoAcceptedNoticeText();
     elements.endAlsoAcceptedNotice.classList.toggle(
@@ -644,7 +920,9 @@ function renderEndScreen() {
         state.skipped.length > 0 ? "Time so far:" : "Completion time:";
     elements.endTime.textContent = formatElapsed(elapsedMs);
     elements.skippedHeading.textContent = placeQuiz
-        ? "Skipped places"
+        ? countryFromCapital
+            ? "Skipped capitals"
+            : "Skipped places"
         : "Skipped capitals";
     elements.endTotal.textContent = state.queue.length;
     elements.endCorrect.textContent = state.correctFirstTry;
@@ -661,20 +939,39 @@ function renderEndScreen() {
         const flag = countries.find((item) => item.code === code);
         const listItem = document.createElement("li");
         listItem.textContent = placeQuiz
-            ? flag.name
+            ? countryFromCapital
+                ? flag.capital +
+                  " → " +
+                  countriesForQuestion(flag)
+                      .map((item) => item.name)
+                      .join(", ")
+                : flag.name
             : flag.name + " — " + flag.capital;
         elements.skippedList.appendChild(listItem);
     });
 }
 
 function renderAnswers() {
-    const flags = selectedFlags().sort((a, b) =>
-        a.name.localeCompare(b.name)
+    const countryFromCapital = isCountryFromCapital(
+        state.guessType,
+        state.promptType
+    );
+    const flags = selectedQuestions().sort((a, b) =>
+        (state.promptType === "capital" ? a.capital : a.name).localeCompare(
+            state.promptType === "capital" ? b.capital : b.name
+        )
     );
     const rows = document.createDocumentFragment();
     const images = [];
     elements.answersCount.textContent =
-        flags.length + (flags.length === 1 ? " answer" : " answers");
+        flags.length +
+        (countryFromCapital
+            ? flags.length === 1
+                ? " question"
+                : " questions"
+            : flags.length === 1
+            ? " answer"
+            : " answers");
     elements.answersList.textContent = "";
     flags.forEach((flag) => {
         const row = document.createElement("tr");
@@ -692,6 +989,12 @@ function renderAnswers() {
             question.appendChild(image);
             images.push(image);
         }
+        if (state.promptType === "capital") {
+            const capital = document.createElement("span");
+            capital.className = "font-medium";
+            capital.textContent = flag.capital;
+            question.appendChild(capital);
+        }
         if (state.guessType === "capital") {
             const name = document.createElement("span");
             name.className =
@@ -704,7 +1007,13 @@ function renderAnswers() {
         const answer = document.createElement("td");
         answer.className = "px-4 py-2 font-semibold";
         answer.textContent =
-            state.guessType === "place" ? flag.name : flag.capital;
+            countryFromCapital
+                ? countriesForQuestion(flag)
+                      .map((item) => item.name)
+                      .join(", ")
+                : state.guessType === "place"
+                ? flag.name
+                : flag.capital;
         row.appendChild(question);
         row.appendChild(answer);
         rows.appendChild(row);
@@ -756,14 +1065,16 @@ function startGame(questions) {
     stopPlayTimer();
     if (!questions) elapsedMs = 0;
     clearAlsoAcceptedNotice();
-    const queue = (questions || selectedFlags()).map(
+    const queue = (questions || selectedQuestions()).map(
         (question) => question.code
     );
     if (!queue.length) return;
     state.queue = shuffle(queue);
     state.index = 0;
+    state.acceptedAnswers = [];
     state.correctFirstTry = 0;
     state.skipped = [];
+    state.legacyCapitalQueue = false;
     state.firstTry = true;
     state.revealed = false;
     state.replaying = Boolean(questions);
@@ -790,9 +1101,13 @@ function finishGame() {
 function moveNext(acceptedAlias) {
     clearAlsoAcceptedNotice();
     state.index += 1;
+    state.acceptedAnswers = [];
     state.firstTry = true;
-    state.revealed = false;
+    state.revealed =
+        state.index < state.queue.length &&
+        state.skipped.indexOf(state.queue[state.index]) !== -1;
     alsoAcceptedNotice = acceptedAlias || null;
+    if (state.revealed) clearAlsoAcceptedNotice();
     if (state.index === state.queue.length) return finishGame();
     saveState();
     render();
@@ -808,17 +1123,34 @@ function skipCurrent() {
 }
 
 function matchAnswer(flag, guess) {
-    const mainAnswer = state.guessType === "place" ? flag.name : flag.capital;
-    const aliases =
-        state.guessType === "place" ? flag.aliases : flag.capitalAliases || [];
-    if (normalise(mainAnswer) === guess)
-        return { mainAnswer: mainAnswer, matchedAlias: null };
-    const matchedAlias = aliases.find(
-        (answer) => normalise(answer) === guess
+    const placeAnswer = state.guessType === "place";
+    const capitalCountryQuiz =
+        placeAnswer && state.promptType === "capital";
+    const candidates = capitalCountryQuiz
+        ? countriesForQuestion(flag)
+        : [flag];
+    const mainAnswer = candidates.find(
+        (item) => normalise(placeAnswer ? item.name : item.capital) === guess
     );
-    return matchedAlias
-        ? { mainAnswer: mainAnswer, matchedAlias: matchedAlias }
-        : null;
+    if (mainAnswer)
+        return {
+            mainAnswer: placeAnswer ? mainAnswer.name : mainAnswer.capital,
+            matchedAlias: null,
+            code: mainAnswer.code,
+        };
+    const aliasAnswer = candidates.find((item) => {
+        const aliases = placeAnswer ? item.aliases : item.capitalAliases || [];
+        return aliases.some((answer) => normalise(answer) === guess);
+    });
+    if (!aliasAnswer) return null;
+    const aliases = placeAnswer
+        ? aliasAnswer.aliases
+        : aliasAnswer.capitalAliases || [];
+    return {
+        mainAnswer: placeAnswer ? aliasAnswer.name : aliasAnswer.capital,
+        matchedAlias: aliases.find((answer) => normalise(answer) === guess),
+        code: aliasAnswer.code,
+    };
 }
 
 function checkAnswer() {
@@ -828,8 +1160,50 @@ function checkAnswer() {
         return;
     }
     const flag = currentFlag();
+    const countryFromCapital = isCountryFromCapital(
+        state.guessType,
+        state.promptType
+    );
     const match = matchAnswer(flag, guess);
     if (match) {
+        if (countryFromCapital) {
+            const candidates = countriesForQuestion(flag);
+            if (state.acceptedAnswers.indexOf(match.code) !== -1) {
+                const remaining = candidates.filter(
+                    (item) => state.acceptedAnswers.indexOf(item.code) === -1
+                );
+                elements.answerMessage.textContent =
+                    match.mainAnswer +
+                    " already accepted. " +
+                    (remaining.length === 1
+                        ? "Name the other country."
+                        : "Name the remaining countries.");
+                elements.answerMessage.classList.remove(
+                    "hidden",
+                    "text-rose-700",
+                    "dark:text-rose-300"
+                );
+                elements.guessInput.value = "";
+                elements.guessInput.focus();
+                return;
+            }
+            state.acceptedAnswers.push(match.code);
+            if (match.matchedAlias)
+                capitalGroupAliasNotice = {
+                    alias: match.matchedAlias,
+                    mainAnswer: match.mainAnswer,
+                };
+            const complete = candidates.every(
+                (item) => state.acceptedAnswers.indexOf(item.code) !== -1
+            );
+            if (!complete) {
+                saveState();
+                render();
+                return;
+            }
+            if (state.firstTry) state.correctFirstTry += 1;
+            return moveNext(capitalGroupAliasNotice);
+        }
         if (state.firstTry) state.correctFirstTry += 1;
         return moveNext(
             match.matchedAlias
@@ -842,7 +1216,9 @@ function checkAnswer() {
     }
     if (state.answerMode === "auto") return;
     state.firstTry = false;
-    elements.answerMessage.textContent = "Incorrect, try again.";
+    elements.answerMessage.textContent =
+        "Incorrect, try again." +
+        (countryFromCapital ? " " + capitalQuestionStatus(flag) : "");
     elements.answerMessage.classList.remove("hidden");
     elements.answerMessage.classList.add("text-rose-700", "dark:text-rose-300");
     saveState();
@@ -857,8 +1233,10 @@ function clearGame() {
     state.screen = "start";
     state.queue = [];
     state.index = 0;
+    state.acceptedAnswers = [];
     state.correctFirstTry = 0;
     state.skipped = [];
+    state.legacyCapitalQueue = false;
     state.firstTry = true;
     state.revealed = false;
     state.replaying = false;
@@ -879,7 +1257,10 @@ elements.guessTypeInputs.forEach((input) =>
     input.addEventListener("change", () => {
         if (!input.checked) return;
         state.guessType = input.value === "capital" ? "capital" : "place";
-        if (state.guessType === "place" && state.promptType === "country")
+        if (
+            (state.guessType === "place" && state.promptType === "country") ||
+            (state.guessType === "capital" && state.promptType === "capital")
+        )
             state.promptType = "flag";
         saveGameMode();
         updateAnswerMode();
@@ -890,10 +1271,11 @@ elements.promptTypeInputs.forEach((input) =>
     input.addEventListener("change", () => {
         if (
             !input.checked ||
-            (state.guessType === "place" && input.value === "country")
+            (state.guessType === "place" && input.value === "country") ||
+            (state.guessType === "capital" && input.value === "capital")
         )
             return;
-        state.promptType = input.value === "country" ? "country" : "flag";
+        state.promptType = input.value;
         saveGameMode();
         updateAnswerMode();
         updateStartScreen();

@@ -25,6 +25,7 @@ const continents = [
 ];
 const categoryTotals = { countries: 0, territories: 0 };
 const continentTotals = {};
+const mainCapitals = new Map();
 continents.forEach(function (continent) {
   continentTotals[continent] = 0;
 });
@@ -62,6 +63,13 @@ countries.forEach(function (flag) {
   if (flag.category === "countries" && (typeof flag.capital !== "string" || !flag.capital.trim())) {
     missingCapitals.push(flag.code);
   }
+  if (flag.category === "countries" && typeof flag.capital === "string" && flag.capital.trim()) {
+    const capital = normalise(flag.capital);
+    if (!mainCapitals.has(capital)) {
+      mainCapitals.set(capital, { name: flag.capital, countries: [] });
+    }
+    mainCapitals.get(capital).countries.push(flag.name);
+  }
   if (flag.capitalAliases !== undefined && (!Array.isArray(flag.capitalAliases) ||
       flag.capitalAliases.some(function (alias) { return typeof alias !== "string" || !alias.trim(); }))) {
     invalidCapitalAliases.push(flag.code);
@@ -84,7 +92,17 @@ countries.forEach(function (flag) {
   }
 });
 
+const duplicateMainCapitals = [];
+mainCapitals.forEach(function (capital) {
+  if (capital.countries.length > 1) {
+    duplicateMainCapitals.push(
+      capital.name + ": " + capital.countries.join(", ")
+    );
+  }
+});
+
 console.log("Duplicate codes: " + (duplicates.join(", ") || "none"));
+console.log("Duplicate main capitals: " + (duplicateMainCapitals.join("; ") || "none"));
 console.log("Invalid codes: " + (invalidCodes.join(", ") || "none"));
 console.log("Missing flags: " + (missingFlags.join(", ") || "none"));
 console.log("Invalid categories: " + (invalidCategories.join(", ") || "none"));
