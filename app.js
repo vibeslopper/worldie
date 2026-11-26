@@ -19,9 +19,11 @@ const ANSWER_MODE_KEY = "worldie-answer-mode-v1";
 const CATEGORY_KEY = "worldie-categories-v1";
 const GAME_MODE_KEY = "worldie-game-mode-v1";
 const TIMER_KEY = "worldie-timer-v1";
+const ENDLESS_KEY = "worldie-endless-v1";
 let alsoAcceptedNotice = null;
 let capitalGroupAliasNotice = null;
 let showTimer = true;
+let endlessPractice = false;
 let elapsedMs = 0;
 let playStartedAt = null;
 let timerInterval = null;
@@ -37,6 +39,8 @@ const state = {
     acceptedAnswers: [],
     correctFirstTry: 0,
     skipped: [],
+    endless: false,
+    endlessSkipped: 0,
     legacyCapitalQueue: false,
     firstTry: true,
     revealed: false,
@@ -62,6 +66,7 @@ const elements = {
         document.querySelectorAll('input[name="answer-mode"]')
     ),
     showTimerInput: $("show-timer-input"),
+    endlessInput: $("endless-input"),
     continentInputs: Array.from(
         document.querySelectorAll("#continent-list input")
     ),
@@ -254,6 +259,22 @@ function shuffle(items) {
     return items;
 }
 
+function randomQuestion(questions, previousCode) {
+    if (questions.length === 1) return questions[0];
+    const previousIndex = questions.findIndex(
+        (question) => question.code === previousCode
+    );
+    const randomIndex = Math.floor(
+        Math.random() *
+            (previousIndex === -1 ? questions.length : questions.length - 1)
+    );
+    return questions[
+        previousIndex !== -1 && randomIndex >= previousIndex
+            ? randomIndex + 1
+            : randomIndex
+    ];
+}
+
 function readSavedState() {
     try {
         const saved = localStorage.getItem(STORAGE_KEY);
@@ -266,20 +287,33 @@ function readSavedState() {
 function saveState() {
     const game =
         state.screen === "playing"
-            ? {
-                  guessType: state.guessType,
-                  promptType: state.promptType,
-                  queue: state.queue,
-                  index: state.index,
-                  acceptedAnswers: state.acceptedAnswers,
-                  correctFirstTry: state.correctFirstTry,
-                  skipped: state.skipped,
-                  legacyCapitalQueue: state.legacyCapitalQueue,
-                  firstTry: state.firstTry,
-                  revealed: state.revealed,
-                  replaying: state.replaying,
-                  elapsedMs: elapsedMilliseconds(),
-               }
+            ? state.endless
+                ? {
+                      endless: true,
+                      guessType: state.guessType,
+                      promptType: state.promptType,
+                      code: state.queue[state.index],
+                      acceptedAnswers: state.acceptedAnswers,
+                      correctFirstTry: state.correctFirstTry,
+                      skippedCount: state.endlessSkipped,
+                      firstTry: state.firstTry,
+                      revealed: state.revealed,
+                      elapsedMs: elapsedMilliseconds(),
+                }
+                : {
+                      guessType: state.guessType,
+                      promptType: state.promptType,
+                      queue: state.queue,
+                      index: state.index,
+                      acceptedAnswers: state.acceptedAnswers,
+                      correctFirstTry: state.correctFirstTry,
+                      skipped: state.skipped,
+                      legacyCapitalQueue: state.legacyCapitalQueue,
+                      firstTry: state.firstTry,
+                      revealed: state.revealed,
+                      replaying: state.replaying,
+                      elapsedMs: elapsedMilliseconds(),
+                  }
             : null;
     try {
         localStorage.setItem(
@@ -426,6 +460,24 @@ function saveTimerSetting() {
     }
 }
 
+function restoreEndlessSetting() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(ENDLESS_KEY));
+        endlessPractice = typeof saved === "boolean" ? saved : false;
+    } catch (error) {
+        endlessPractice = false;
+    }
+    elements.endlessInput.checked = endlessPractice;
+}
+
+function saveEndlessSetting() {
+    try {
+        localStorage.setItem(ENDLESS_KEY, JSON.stringify(endlessPractice));
+    } catch (error) {
+        // The selected setting still works until the page is closed.
+    }
+}
+
 function validSelection(selection) {
     return (
         Array.isArray(selection) &&
@@ -444,9 +496,59 @@ function isLegacyCapitalGame(game) {
     );
 }
 
+function validEndlessGame(game) {
+    if (
+        game.endless !== true ||
+        game.queue !== undefined ||
+        game.index !== undefined ||
+        game.skipped !== undefined ||
+        game.replaying !== undefined ||
+        game.legacyCapitalQueue !== undefined ||
+        typeof game.code !== "string" ||
+        !Number.isInteger(game.correctFirstTry) ||
+        game.correctFirstTry < 0 ||
+        !Number.isInteger(game.skippedCount) ||
+        game.skippedCount < 0 ||
+        (game.revealed && game.skippedCount === 0) ||
+        !Array.isArray(game.acceptedAnswers) ||
+        new Set(game.acceptedAnswers).size !== game.acceptedAnswers.length ||
+        typeof game.firstTry !== "boolean" ||
+        typeof game.revealed !== "boolean"
+    )
+        return false;
+
+    const gameMode = savedGameMode(game);
+    if (!gameMode || !validGameMode(gameMode.guessType, gameMode.promptType))
+        return false;
+    const question = selectedQuestions(
+        gameMode.guessType,
+        gameMode.promptType
+    ).find((item) => item.code === game.code);
+    if (!question) return false;
+    if (!isCountryFromCapital(gameMode.guessType, gameMode.promptType))
+        return game.acceptedAnswers.length === 0;
+
+    const answerCodes = new Set(
+        countriesForQuestion(
+            question,
+            gameMode.guessType,
+            gameMode.promptType
+        ).map((item) => item.code)
+    );
+    return (
+        game.acceptedAnswers.length < answerCodes.size &&
+        game.acceptedAnswers.every((code) => answerCodes.has(code))
+    );
+}
+
 function validGame(game) {
     if (
         !game ||
+        (game.endless !== undefined && typeof game.endless !== "boolean")
+    )
+        return false;
+    if (game.endless === true) return validEndlessGame(game);
+    if (
         !Array.isArray(game.queue) ||
         !Array.isArray(game.skipped) ||
         !Number.isInteger(game.index) ||
@@ -658,6 +760,36 @@ function restoreState() {
             return;
         }
     }
+    if (game.endless === true) {
+        const gameMode = savedGameMode(game);
+        const questions = selectedQuestions(
+            gameMode.guessType,
+            gameMode.promptType
+        );
+        elapsedMs =
+            Number.isFinite(game.elapsedMs) && game.elapsedMs >= 0
+                ? game.elapsedMs
+                : 0;
+        state.screen = "playing";
+        state.guessType = gameMode.guessType;
+        state.promptType = gameMode.promptType;
+        saveGameMode();
+        state.queue = [
+            game.code,
+            randomQuestion(questions, game.code).code,
+        ];
+        state.index = 0;
+        state.acceptedAnswers = game.acceptedAnswers.slice();
+        state.correctFirstTry = game.correctFirstTry;
+        state.skipped = [];
+        state.endless = true;
+        state.endlessSkipped = game.skippedCount;
+        state.legacyCapitalQueue = false;
+        state.firstTry = game.firstTry;
+        state.revealed = game.revealed;
+        state.replaying = false;
+        return;
+    }
     elapsedMs =
         Number.isFinite(game.elapsedMs) && game.elapsedMs >= 0
             ? game.elapsedMs
@@ -674,6 +806,8 @@ function restoreState() {
         : [];
     state.correctFirstTry = game.correctFirstTry;
     state.skipped = game.skipped.slice();
+    state.endless = false;
+    state.endlessSkipped = 0;
     state.legacyCapitalQueue = game.legacyCapitalQueue === true;
     state.firstTry = game.firstTry;
     state.revealed = game.revealed;
@@ -840,13 +974,26 @@ function capitalQuestionStatus(flag) {
 
 function renderPlaying() {
     const flag = currentFlag();
-    if (!flag) return finishGame();
-    elements.replayIndicator.classList.toggle("hidden", !state.replaying);
+    if (!flag) {
+        if (state.endless) return;
+        return finishGame();
+    }
+    elements.replayIndicator.textContent = state.endless
+        ? "Endless practice"
+        : "Replaying skipped questions";
+    elements.replayIndicator.classList.toggle(
+        "hidden",
+        !state.replaying && !state.endless
+    );
     const acceptedNotice = alsoAcceptedNoticeText();
     elements.alsoAcceptedNotice.textContent = acceptedNotice;
     elements.alsoAcceptedNotice.classList.toggle("hidden", !acceptedNotice);
-    elements.progress.textContent =
-        state.index + 1 + " / " + state.queue.length;
+    elements.progress.textContent = state.endless
+        ? "Correct: " +
+          state.correctFirstTry +
+          " · Skipped: " +
+          state.endlessSkipped
+        : state.index + 1 + " / " + state.queue.length;
     const textPrompt = state.promptType !== "flag";
     elements.flagImage.classList.toggle("hidden", textPrompt);
     elements.countryPrompt.classList.toggle("hidden", !textPrompt);
@@ -872,7 +1019,10 @@ function renderPlaying() {
         "dark:text-rose-300"
     );
     let answerMessage = "";
-    if (state.revealed && isCountryFromCapital(state.guessType, state.promptType)) {
+    if (
+        state.revealed &&
+        isCountryFromCapital(state.guessType, state.promptType)
+    ) {
         const candidates = countriesForQuestion(flag);
         const accepted = candidates.filter(
             (item) => state.acceptedAnswers.indexOf(item.code) !== -1
@@ -1065,25 +1215,36 @@ function startGame(questions) {
     stopPlayTimer();
     if (!questions) elapsedMs = 0;
     clearAlsoAcceptedNotice();
-    const queue = (questions || selectedQuestions()).map(
-        (question) => question.code
-    );
-    if (!queue.length) return;
-    state.queue = shuffle(queue);
+    const gameQuestions = questions || selectedQuestions();
+    if (!gameQuestions.length) return;
+    state.endless = !questions && endlessPractice;
+    if (state.endless) {
+        const first = randomQuestion(gameQuestions);
+        state.queue = [
+            first.code,
+            randomQuestion(gameQuestions, first.code).code,
+        ];
+    } else {
+        state.queue = shuffle(
+            gameQuestions.map((question) => question.code)
+        );
+    }
     state.index = 0;
     state.acceptedAnswers = [];
     state.correctFirstTry = 0;
     state.skipped = [];
+    state.endlessSkipped = 0;
     state.legacyCapitalQueue = false;
     state.firstTry = true;
     state.revealed = false;
-    state.replaying = Boolean(questions);
+    state.replaying = Boolean(questions) && !state.endless;
     state.screen = "playing";
     saveState();
     render();
 }
 
 function replaySkipped() {
+    if (state.endless) return;
     startGame(
         state.skipped.map((code) =>
             countries.find((item) => item.code === code)
@@ -1092,6 +1253,7 @@ function replaySkipped() {
 }
 
 function finishGame() {
+    if (state.endless) return;
     stopPlayTimer();
     state.screen = "end";
     saveState();
@@ -1100,15 +1262,27 @@ function finishGame() {
 
 function moveNext(acceptedAlias) {
     clearAlsoAcceptedNotice();
-    state.index += 1;
+    if (state.endless) {
+        state.queue.shift();
+        const nextQuestion = randomQuestion(
+            selectedQuestions(),
+            state.queue[0]
+        );
+        state.queue.push(nextQuestion.code);
+        state.index = 0;
+        state.revealed = false;
+    } else {
+        state.index += 1;
+        state.revealed =
+            state.index < state.queue.length &&
+            state.skipped.indexOf(state.queue[state.index]) !== -1;
+    }
     state.acceptedAnswers = [];
     state.firstTry = true;
-    state.revealed =
-        state.index < state.queue.length &&
-        state.skipped.indexOf(state.queue[state.index]) !== -1;
     alsoAcceptedNotice = acceptedAlias || null;
     if (state.revealed) clearAlsoAcceptedNotice();
-    if (state.index === state.queue.length) return finishGame();
+    if (!state.endless && state.index === state.queue.length)
+        return finishGame();
     saveState();
     render();
 }
@@ -1116,7 +1290,8 @@ function moveNext(acceptedAlias) {
 function skipCurrent() {
     if (state.screen !== "playing" || state.revealed) return;
     clearAlsoAcceptedNotice();
-    state.skipped.push(currentFlag().code);
+    if (state.endless) state.endlessSkipped += 1;
+    else state.skipped.push(currentFlag().code);
     state.revealed = true;
     saveState();
     render();
@@ -1236,6 +1411,8 @@ function clearGame() {
     state.acceptedAnswers = [];
     state.correctFirstTry = 0;
     state.skipped = [];
+    state.endless = false;
+    state.endlessSkipped = 0;
     state.legacyCapitalQueue = false;
     state.firstTry = true;
     state.revealed = false;
@@ -1309,6 +1486,10 @@ elements.showTimerInput.addEventListener("change", () => {
     saveTimerSetting();
     updateTimerDisplay();
 });
+elements.endlessInput.addEventListener("change", () => {
+    endlessPractice = elements.endlessInput.checked;
+    saveEndlessSetting();
+});
 elements.startButton.addEventListener("click", () => startGame());
 elements.viewAnswersButton.addEventListener("click", openAnswers);
 elements.answersBackButton.addEventListener("click", closeAnswers);
@@ -1366,6 +1547,7 @@ window.addEventListener("pageshow", () => {
 
 restoreAnswerMode();
 restoreTimerSetting();
+restoreEndlessSetting();
 restoreCategories();
 restoreGameMode();
 restoreState();
